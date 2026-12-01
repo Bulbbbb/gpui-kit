@@ -1551,6 +1551,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         !self.disabled && !self.readonly
     }
 
+    /// Returns true if an IME composition is currently in progress.
+    pub fn is_composing(&self) -> bool {
+        self.ime_marked_range.is_some()
+    }
+
     /// Set true to clear the input by pressing Escape key.
     ///
     /// Not on Android, where Escape is also the back button.
@@ -3630,6 +3635,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     fn replay_history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_editable() {
+            cx.propagate();
             return;
         }
         let replay = if undo {
@@ -3638,6 +3644,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.undo_manager.redo()
         };
         let Some(replay) = replay else {
+            // Nothing to replay: let an enclosing view handle the action.
+            cx.propagate();
             return;
         };
         let token_aware = self.inline_tokens.is_some()
@@ -6156,6 +6164,55 @@ mod tests {
                 });
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn undo_and_redo_reach_the_parent_only_without_a_step_to_replay(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        /// A parent that counts the undo and redo actions that reach it.
+        struct UndoParent {
+            input: Entity<InputBaseState<InputMode>>,
+            undos: Rc<Cell<usize>>,
+            redos: Rc<Cell<usize>>,
+        }
+
+        impl Render for UndoParent {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let (undos, redos) = (self.undos.clone(), self.redos.clone());
+                div()
+                    .size_full()
+                    .on_action(move |_: &Undo, _, _| undos.set(undos.get() + 1))
+                    .on_action(move |_: &Redo, _, _| redos.set(redos.get() + 1))
+                    .child(self.input.clone())
+            }
+        }
+
+        cx.update(crate::init);
+        let (undos, redos) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (parent, cx) = cx.add_window_view(|window, cx| UndoParent {
+            input: cx.new(|cx| crate::input::InputState::new(window, cx)),
+            undos: undos.clone(),
+            redos: redos.clone(),
+        });
+        let input = parent.read_with(cx, |parent, _| parent.input.clone());
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.focus(window, cx));
+            window.draw(cx).clear(cx);
+        });
+
+        // An editable input with no history passes both actions on.
+        cx.update(|window, cx| window.dispatch_action(Box::new(Undo), cx));
+        cx.update(|window, cx| window.dispatch_action(Box::new(Redo), cx));
+        assert_eq!((undos.get(), redos.get()), (1, 1));
+
+        // With a typed step, the input replays it and keeps the action.
+        cx.simulate_input("a");
+        cx.update(|window, cx| window.dispatch_action(Box::new(Undo), cx));
+        assert_eq!(input.read_with(cx, |state, _| state.value()), "");
+        cx.update(|window, cx| window.dispatch_action(Box::new(Redo), cx));
+        assert_eq!(input.read_with(cx, |state, _| state.value()), "a");
+        assert_eq!((undos.get(), redos.get()), (1, 1));
     }
 
     #[gpui::test]
@@ -10323,6 +10380,41 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_is_composing_lifecycle(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state.default_value("hello"));
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                assert!(!state.is_composing());
+
+                state.replace_and_mark_text_in_range(None, "ni", Some(2..2), window, cx);
+                assert!(state.is_composing());
+                assert!(state.marked_text_range(window, cx).is_some());
+
+                // Committing the composition clears the marked range.
+                state.replace_text_in_range(None, "你", window, cx);
+                assert!(!state.is_composing());
+                assert!(state.marked_text_range(window, cx).is_none());
+
+                // Starting another composition and ending it with unmark_text.
+                state.replace_and_mark_text_in_range(None, "hao", Some(3..3), window, cx);
+                assert!(state.is_composing());
+                state.unmark_text(window, cx);
+                assert!(!state.is_composing());
+                assert!(state.marked_text_range(window, cx).is_none());
+
+                // Replacing the marked range with empty text also ends composition.
+                state.replace_and_mark_text_in_range(None, "a", Some(1..1), window, cx);
+                assert!(state.is_composing());
+                state.replace_and_mark_text_in_range(None, "", None, window, cx);
+                assert!(!state.is_composing());
+            });
+        });
+    }
+
+    #[gpui::test]
     fn test_ime_selection_is_relative_to_replacement_start(cx: &mut TestAppContext) {
         let input_view = InputView::build(cx, |state| state.default_value("你好 "));
         let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
@@ -13928,13 +14020,17 @@ impl InputBaseState<crate::input::InputMode> {
     }
 
     /// Update the minimum value after construction. See [`Self::min`].
-    pub fn set_min(&mut self, min: Option<f64>, _: &mut Window, _: &mut Context<Self>) {
+    pub fn set_min(&mut self, min: Option<f64>, _: &mut Window, cx: &mut Context<Self>) {
         self.number_min = min;
+        // The step buttons are disabled at the bound, so re-render them.
+        cx.notify();
     }
 
     /// Update the maximum value after construction. See [`Self::max`].
-    pub fn set_max(&mut self, max: Option<f64>, _: &mut Window, _: &mut Context<Self>) {
+    pub fn set_max(&mut self, max: Option<f64>, _: &mut Window, cx: &mut Context<Self>) {
         self.number_max = max;
+        // The step buttons are disabled at the bound, so re-render them.
+        cx.notify();
     }
 
     /// Set true to show spinner at the input right.
