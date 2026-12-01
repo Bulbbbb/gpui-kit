@@ -17,6 +17,7 @@ use crate::{
 #[derive(Clone)]
 pub struct SettingGroup {
     style: StyleRefinement,
+    divided: bool,
     footer: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>>,
     variant: Option<GroupBoxVariant>,
 
@@ -36,12 +37,19 @@ impl SettingGroup {
     pub fn new() -> Self {
         Self {
             style: StyleRefinement::default(),
+            divided: false,
             footer: None,
             variant: None,
             title: None,
             description: None,
             items: Vec::new(),
         }
+    }
+
+    /// Draw separators between visible setting items, default is false.
+    pub fn divided(mut self, divided: bool) -> Self {
+        self.divided = divided;
+        self
     }
 
     /// Set the label of the setting group, default is None.
@@ -118,6 +126,13 @@ impl SettingGroup {
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
+        let visible: Vec<_> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.is_match(query, cx))
+            .collect();
+        let count = visible.len();
         GroupBox::new()
             .id(SharedString::from(format!("group-{}", options.group_ix())))
             .with_variant(self.variant.unwrap_or(options.group_variant()))
@@ -134,16 +149,23 @@ impl SettingGroup {
                 ))
             })
             .gap_4()
-            .children(self.items.iter().enumerate().filter_map(|(item_ix, item)| {
-                if item.is_match(&query, cx) {
-                    Some(
-                        item.clone()
-                            .render_item(&options.with_item_ix(item_ix), window, cx),
-                    )
-                } else {
-                    None
-                }
-            }))
+            .children(
+                visible
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (item_ix, item))| {
+                        gpui::div()
+                            .w_full()
+                            .when(self.divided && index + 1 < count, |this| {
+                                this.pb_4().border_b_1().border_color(cx.theme().border)
+                            })
+                            .child(item.clone().render_item(
+                                &options.with_item_ix(item_ix),
+                                window,
+                                cx,
+                            ))
+                    }),
+            )
             .when_some(self.footer, |this, footer| this.footer(footer(window, cx)))
             .refine_style(&self.style)
     }
