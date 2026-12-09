@@ -210,7 +210,7 @@ fn render_tooltip(
             current,
         } => {
             let same_row = (current.origin.y - previous.origin.y).abs() < px(10.);
-            if !same_row {
+            if !same_row || !TooltipDefaults::global(cx).move_transition() {
                 return div()
                     .child(content_view)
                     .on_prepaint(record_size)
@@ -501,11 +501,12 @@ mod tests {
             builds,
         });
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| Root::new(probe.clone(), window, cx))
+            cx.open_window(Default::default(), {
+                let probe = probe.clone();
+                move |window, cx| cx.new(|cx| Root::new(probe.clone(), window, cx))
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         (cx, probe)
@@ -562,11 +563,12 @@ mod tests {
         });
         let probe = cx.new(|_| AdjacentTriggers);
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| Root::new(probe.clone(), window, cx))
+            cx.open_window(Default::default(), {
+                let probe = probe.clone();
+                move |window, cx| cx.new(|cx| Root::new(probe.clone(), window, cx))
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         (cx, probe)
@@ -621,11 +623,12 @@ mod tests {
         });
         let view = cx.new(|_| NestedInNative);
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| Root::new(view.clone(), window, cx))
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| Root::new(view.clone(), window, cx))
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
 
@@ -800,6 +803,37 @@ mod tests {
         );
     }
 
+    /// Nothing is drawn from a pressed trigger, so a press and its end do not
+    /// notify the window state, which every view reading it would render again.
+    #[gpui::test]
+    fn a_press_and_its_end_do_not_notify_the_window_state(cx: &mut TestAppContext) {
+        let builds = Rc::new(Cell::new(0));
+        let (mut cx, _) = open(cx, false, builds);
+        let at = point(px(50.), px(25.));
+        cx.simulate_mouse_move(at, None, Default::default());
+        wait(&mut cx);
+
+        let notifies = Rc::new(Cell::new(0));
+        cx.update(|window, cx| {
+            let state = window
+                .root::<gpui_base::Root>()
+                .flatten()
+                .and_then(|root| root.read(cx).plugin::<crate::root::WindowState>())
+                .expect("the window has a window state");
+            let notifies = notifies.clone();
+            cx.observe(&state, move |_, _| notifies.set(notifies.get() + 1))
+                .detach();
+        });
+
+        click_with_drift(&mut cx, at);
+        cx.simulate_mouse_move(point(px(300.), px(300.)), None, Default::default());
+        assert_eq!(notifies.get(), 0, "the window state was not notified");
+
+        cx.simulate_mouse_move(at, None, Default::default());
+        wait(&mut cx);
+        assert_tooltip_painted(&mut cx, 0, true);
+    }
+
     struct Buttons {
         shown: [bool; 2],
         delay: Duration,
@@ -847,12 +881,15 @@ mod tests {
         });
         let buttons = cx.new(|_| Buttons { shown, delay });
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let content = cx.new(|_| CachedButtons(buttons.clone()));
-                cx.new(|cx| Root::new(content, window, cx))
+            cx.open_window(Default::default(), {
+                let buttons = buttons.clone();
+                move |window, cx| {
+                    let content = cx.new(|_| CachedButtons(buttons.clone()));
+                    cx.new(|cx| Root::new(content, window, cx))
+                }
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         let builds = Rc::new(Cell::new(0));
@@ -989,11 +1026,12 @@ mod tests {
         });
         let view = cx.new(|_| TextTooltip(text));
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| Root::new(view.clone(), window, cx))
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| Root::new(view.clone(), window, cx))
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
         cx.simulate_mouse_move(point(px(50.), px(25.)), None, Default::default());
@@ -1074,11 +1112,12 @@ mod tests {
         cx.update(crate::init);
         let view = cx.new(|_| ShortAndLongTriggers);
         let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| Root::new(view.clone(), window, cx))
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| Root::new(view.clone(), window, cx))
             })
-            .unwrap()
         });
+        let window = cx.foreground_executor().block_test(window).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         draw(&mut cx);
 
@@ -1100,5 +1139,40 @@ mod tests {
             short < middle && middle < long,
             "{short} < {middle} < {long}"
         );
+    }
+
+    #[gpui::test]
+    fn switching_tooltips_without_the_move_transition_shows_the_new_width_at_once(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            crate::init(cx);
+            super::TooltipDefaults::new()
+                .with_move_transition(false)
+                .install(cx);
+        });
+        let view = cx.new(|_| ShortAndLongTriggers);
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| Root::new(view.clone(), window, cx))
+            })
+        });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        draw(&mut cx);
+
+        cx.simulate_mouse_move(point(px(250.), px(25.)), None, Default::default());
+        wait(&mut cx);
+        let short = painted_width(&mut cx, 0);
+
+        cx.simulate_mouse_move(point(px(350.), px(25.)), None, Default::default());
+        cx.run_until_parked();
+        let start = painted_width(&mut cx, 1);
+        wait(&mut cx);
+        let long = painted_width(&mut cx, 1);
+
+        assert!(short < long, "{short} < {long}");
+        assert_eq!(start, long, "the switch shows the new width at once");
     }
 }

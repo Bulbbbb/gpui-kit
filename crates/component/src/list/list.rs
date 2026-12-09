@@ -1,4 +1,4 @@
-use instant::Duration;
+use std::time::Duration;
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
@@ -21,6 +21,7 @@ use gpui::{
     AppContext, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
     Length, MouseButton, ParentElement, Render, Styled, Task, Window, div, prelude::FluentBuilder,
 };
+use gpui_base::TestSupportExt as _;
 use rust_i18n::t;
 
 pub(crate) fn init(cx: &mut App) {
@@ -96,11 +97,22 @@ pub struct ListState<D: ListDelegate> {
     reset_on_cancel: bool,
     /// Items height recorded on the first paint while `hold_items_height` is on.
     held_items_height: Rc<Cell<Option<Pixels>>>,
+    /// The items height as last drawn, while it is recorded.
+    drawn_items_height: Rc<Cell<Option<Pixels>>>,
     searchable: bool,
     selectable: bool,
     _search_task: Task<()>,
     _load_more_task: Task<()>,
     _query_input_subscription: Subscription,
+}
+
+/// The items heights a [`ListState`] records for [`List::hold_items_height`].
+#[derive(Clone)]
+pub(crate) struct ItemsHeight {
+    /// As last drawn.
+    pub(crate) drawn: Rc<Cell<Option<Pixels>>>,
+    /// As held: a popup above its trigger keeps its items at least this tall.
+    pub(crate) held: Rc<Cell<Option<Pixels>>>,
 }
 
 impl<D> ListState<D>
@@ -130,6 +142,7 @@ where
             scroll_handle: VirtualListScrollHandle::new(),
             reset_on_cancel: true,
             held_items_height: Rc::default(),
+            drawn_items_height: Rc::default(),
             _search_task: Task::ready(()),
             _load_more_task: Task::ready(()),
             _query_input_subscription,
@@ -140,6 +153,15 @@ where
     /// next paint records it again. Call it when a popup menu is closed.
     pub(crate) fn reset_held_items_height(&self) {
         self.held_items_height.set(None);
+    }
+
+    /// The items heights recorded for [`List::hold_items_height`], shared
+    /// with the popup that shows the list.
+    pub(crate) fn items_height(&self) -> ItemsHeight {
+        ItemsHeight {
+            drawn: self.drawn_items_height.clone(),
+            held: self.held_items_height.clone(),
+        }
     }
 
     /// Sets whether the list is searchable, default is `false`.
@@ -581,11 +603,15 @@ where
         let id = SharedString::from(format!("list-item-{}", ix));
 
         let total_items = self.rows_cache.items_count();
+        let position_in_set = self.rows_cache.item_position_of(&ix).unwrap_or(ix.row + 1);
+        let accessibility_label = self.delegate.item_accessibility_label(ix, cx);
 
         div()
             .id(id)
+            .test_support()
             .role(Role::ListItem)
-            .aria_position_in_set(ix.row + 1)
+            .when_some(accessibility_label, |this, label| this.aria_label(label))
+            .aria_position_in_set(position_in_set)
             .aria_size_of_set(total_items)
             .aria_selected(selected)
             .w_full()
@@ -629,6 +655,7 @@ where
         let scroll_handle = self.scroll_handle.clone();
         let record_items_height = self.options.record_items_height;
         let held_items_height = self.held_items_height.clone();
+        let drawn_items_height = self.drawn_items_height.clone();
         let items_min_height = self
             .options
             .hold_items_height
@@ -647,6 +674,7 @@ where
             .when_some(items_min_height, |this, h| this.min_h(h))
             .when(record_items_height, |this| {
                 this.on_prepaint(move |bounds, _, _| {
+                    drawn_items_height.set(Some(bounds.size.height));
                     if held_items_height.get().is_none() && bounds.size.height > px(0.) {
                         held_items_height.set(Some(bounds.size.height));
                     }
@@ -1140,6 +1168,39 @@ mod measurement_tests {
                 list.update(cx, |list, cx| {
                     let element = list.render(window, cx).into_element();
                     assert_eq!(element.a11y_role(), Some(Role::List));
+                });
+                div()
+            },
+        );
+    }
+
+    #[gpui::test]
+    fn list_rows_are_numbered_across_sections(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            size(px(300.), px(300.)),
+            |window, cx| {
+                let list = cx.new(|cx| ListState::new(Delegate { counts: vec![2, 3] }, window, cx));
+                list.update(cx, |list, cx| {
+                    list.prepare_items_if_needed(window, cx);
+                    for (index, position) in [
+                        (IndexPath::new(0), 1),
+                        (IndexPath::new(1), 2),
+                        (IndexPath::new(0).section(1), 3),
+                        (IndexPath::new(2).section(1), 5),
+                    ] {
+                        let element = list.render_list_item(index, window, cx).into_element();
+                        let mut node = gpui::accesskit::Node::new(element.a11y_role().unwrap());
+                        element.write_a11y_info(&mut node);
+                        assert_eq!(
+                            node.position_in_set(),
+                            Some(position),
+                            "position of {index}"
+                        );
+                        assert_eq!(node.size_of_set(), Some(5), "set size for {index}");
+                    }
                 });
                 div()
             },
