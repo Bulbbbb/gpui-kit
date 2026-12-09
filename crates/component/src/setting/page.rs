@@ -28,6 +28,7 @@ pub struct SettingPage {
     pub(super) icon: Option<Icon>,
     resettable: bool,
     pub(super) default_open: bool,
+    pub(super) show_group_navigation: bool,
     pub(super) title: SharedString,
     pub(super) title_suffix: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>>,
     pub(super) description: Option<SharedString>,
@@ -41,6 +42,7 @@ impl SettingPage {
             icon: None,
             resettable: true,
             default_open: false,
+            show_group_navigation: true,
             title: title.into(),
             title_suffix: None,
             description: None,
@@ -78,6 +80,13 @@ impl SettingPage {
     /// Set the description of the setting page, default is None.
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// Show titled groups as children in the settings sidebar, default is true.
+    /// This does not affect the groups rendered in the page content.
+    pub fn show_group_navigation(mut self, show: bool) -> Self {
+        self.show_group_navigation = show;
         self
     }
 
