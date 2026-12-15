@@ -5,39 +5,73 @@
 //! visible is here: the tab bar, the toolbar, the ellipsis menu, the dock
 //! collapse affordances, the drop placeholder, and the styled drag preview.
 
-use std::{
-    cell::{Cell, OnceCell, RefCell},
-    collections::HashSet,
-    rc::Rc,
-    sync::Arc,
-};
+use std::{ cell::{ Cell, OnceCell, RefCell }, collections::HashSet, rc::Rc, sync::Arc };
 
 use gpui::{
-    Anchor, AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, Div, Empty,
-    FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px, rems,
+    Anchor,
+    AnyElement,
+    AnyView,
+    App,
+    AppContext as _,
+    ClickEvent,
+    Context,
+    Div,
+    Empty,
+    FocusHandle,
+    InteractiveElement as _,
+    IntoElement,
+    ParentElement as _,
+    Render,
+    ScrollHandle,
+    SharedString,
+    Stateful,
+    StatefulInteractiveElement as _,
+    StyleRefinement,
+    Styled as _,
+    Window,
+    div,
+    prelude::FluentBuilder as _,
+    px,
+    rems,
 };
 use gpui_base::{
+    ElementExt as _,
     LogicalStyledExt as _,
     dock::{
-        AnyDrag, DockPlacement, DragPanel, DropIndicator, NodeId, PaneNode, PaneRef, PanelId,
-        TabGroupContext, TabGroupRenderer,
+        AnyDrag,
+        DockPlacement,
+        DragPanel,
+        DropIndicator,
+        NodeId,
+        PaneNode,
+        PaneRef,
+        PanelId,
+        TabGroupContext,
+        TabGroupRenderer,
     },
     spring,
 };
 use rust_i18n::t;
 
 use crate::{
-    ActiveTheme as _, IconName, Selectable as _, Sizable as _,
-    button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    ActiveTheme as _,
+    IconName,
+    Selectable as _,
+    Sizable as _,
+    button::{ Button, ButtonCustomVariant, ButtonVariants as _ },
     dock::{
-        ClosePanel, PanelControl, PanelHandle, PanelStyle, PanelView, SkinShared, ToggleZoom,
+        ClosePanel,
+        PanelControl,
+        PanelHandle,
+        PanelStyle,
+        PanelView,
+        SkinShared,
+        ToggleZoom,
         toggle_dock_by_user,
     },
     h_flex,
-    menu::{DropdownMenu as _, PopupMenu},
-    tab::{Tab, TabBar},
+    menu::{ DropdownMenu as _, PopupMenu },
+    tab::{ Tab, TabBar },
 };
 
 /// Names the tab bar's zoom button in the debug-bounds map, so a test can ask
@@ -65,8 +99,38 @@ const DOCK_TOGGLE_SELECTOR: &str = "dock-toggle";
 
 /// The size the styled drag preview occupies, reported to base so a drop
 /// placeholder knows where to fly in from.
-const DRAG_PREVIEW_SIZE: gpui::Size<gpui::Pixels> = gpui::size(px(96.), px(30.));
+const DRAG_PREVIEW_SIZE: gpui::Size<gpui::Pixels> = gpui::size(px(96.0), px(30.0));
 
+fn pinned_tab_count(group: &TabGroupContext, cx: &App) -> usize {
+    group
+        .panels()
+        .iter()
+        .take_while(|panel| PanelHandle::of(panel).is_some_and(|handle| handle.pinned(cx)))
+        .count()
+}
+
+/// Translate a gap in the original strip to an index after removing the source.
+fn tab_insertion_index(slot: usize, source: Option<usize>) -> usize {
+    match source {
+        Some(source) if source < slot => slot - 1,
+        _ => slot,
+    }
+}
+
+#[cfg(test)]
+mod tab_insertion_tests {
+    use super::tab_insertion_index;
+
+    #[test]
+    fn moving_tabs_uses_gaps_before_removing_the_source() {
+        assert_eq!(tab_insertion_index(0, Some(0)), 0);
+        assert_eq!(tab_insertion_index(1, Some(0)), 0);
+        assert_eq!(tab_insertion_index(2, Some(0)), 1);
+        assert_eq!(tab_insertion_index(3, Some(0)), 2);
+        assert_eq!(tab_insertion_index(0, Some(2)), 0);
+        assert_eq!(tab_insertion_index(2, None), 2);
+    }
+}
 /// The preview that follows the cursor while a panel is dragged.
 ///
 /// `gpui_base::dock::DragPanel` is the payload and draws nothing; this is the
@@ -100,7 +164,7 @@ impl Render for DragPanelPreview {
 pub(crate) fn panel_title(
     panel: &Arc<dyn gpui_base::dock::PanelView>,
     window: &mut Window,
-    cx: &mut App,
+    cx: &mut App
 ) -> AnyElement {
     let Some(handle) = PanelHandle::of(panel) else {
         let name = panel.panel_name(cx);
@@ -171,7 +235,7 @@ fn panel_menu(
     menu_zoom: bool,
     closable: bool,
     window: &mut Window,
-    cx: &mut App,
+    cx: &mut App
 ) -> PopupMenu {
     menu.when_some(panel, |menu, panel| panel.dropdown_menu(menu, window, cx))
         .separator()
@@ -181,13 +245,10 @@ fn panel_menu(
                     true => t!("Dock.Zoom Out"),
                     false => t!("Dock.Zoom In"),
                 },
-                Box::new(ToggleZoom),
+                Box::new(ToggleZoom)
             )
         })
-        .when(closable, |menu| {
-            menu.separator()
-                .menu(t!("Dock.Close"), Box::new(ClosePanel))
-        })
+        .when(closable, |menu| { menu.separator().menu(t!("Dock.Close"), Box::new(ClosePanel)) })
 }
 
 /// The payload for dragging the tab at `ix` out of its group, or `None` when
@@ -220,11 +281,13 @@ fn left_top_group(node: &PaneNode) -> Option<NodeId> {
 fn right_top_group(node: &PaneNode) -> Option<NodeId> {
     match node.kind() {
         PaneRef::Tabs { .. } => Some(node.id()),
-        PaneRef::Split { axis, children, .. } => match axis {
-            gpui::Axis::Vertical => children.first(),
-            gpui::Axis::Horizontal => children.last(),
-        }
-        .and_then(right_top_group),
+        PaneRef::Split { axis, children, .. } =>
+            (
+                match axis {
+                    gpui::Axis::Vertical => children.first(),
+                    gpui::Axis::Horizontal => children.last(),
+                }
+            ).and_then(right_top_group),
     }
 }
 
@@ -268,13 +331,16 @@ impl TabGroupSkin {
     /// Whether this group is part of the closed bottom dock, whose strip opens
     /// the dock again when clicked.
     fn in_closed_bottom_dock(&self, group: &TabGroupContext, cx: &App) -> bool {
-        self.shared.area().upgrade().is_some_and(|area| {
-            let area = area.read(cx);
-            !area.is_dock_open(DockPlacement::Bottom)
-                && area
-                    .layout(DockPlacement::Bottom)
-                    .is_some_and(|tree| tree.find_node(group.node()).is_some())
-        })
+        self.shared
+            .area()
+            .upgrade()
+            .is_some_and(|area| {
+                let area = area.read(cx);
+                !area.is_dock_open(DockPlacement::Bottom) &&
+                    area
+                        .layout(DockPlacement::Bottom)
+                        .is_some_and(|tree| tree.find_node(group.node()).is_some())
+            })
     }
 
     /// Whether a dock's collapse affordance belongs in *this* group's tab bar,
@@ -283,7 +349,7 @@ impl TabGroupSkin {
         &self,
         placement: DockPlacement,
         group: &TabGroupContext,
-        cx: &mut App,
+        cx: &mut App
     ) -> Option<Button> {
         if group.is_zoomed() || !self.shared.is_toggle_button_visible() {
             return None;
@@ -298,15 +364,12 @@ impl TabGroupSkin {
         }
 
         let designated = match placement {
-            DockPlacement::Left => area
-                .layout(DockPlacement::Center)
-                .and_then(|tree| left_top_group(tree.root())),
-            DockPlacement::Right => area
-                .layout(DockPlacement::Center)
-                .and_then(|tree| right_top_group(tree.root())),
-            DockPlacement::Bottom => area
-                .layout(DockPlacement::Bottom)
-                .and_then(|tree| left_top_group(tree.root())),
+            DockPlacement::Left =>
+                area.layout(DockPlacement::Center).and_then(|tree| left_top_group(tree.root())),
+            DockPlacement::Right =>
+                area.layout(DockPlacement::Center).and_then(|tree| right_top_group(tree.root())),
+            DockPlacement::Bottom =>
+                area.layout(DockPlacement::Bottom).and_then(|tree| left_top_group(tree.root())),
             DockPlacement::Center => None,
         };
         if designated != Some(group.node()) {
@@ -315,17 +378,16 @@ impl TabGroupSkin {
 
         let is_open = area.is_dock_open(placement);
         // The icon shows the physical side the dock sits on.
-        let icon = match (
-            placement.physical(gpui_base::LayoutDirection::global(cx)),
-            is_open,
-        ) {
+        let icon = match (placement.physical(gpui_base::LayoutDirection::global(cx)), is_open) {
             (DockPlacement::Left, true) => IconName::PanelLeft,
             (DockPlacement::Left, false) => IconName::PanelLeftOpen,
             (DockPlacement::Right, true) => IconName::PanelRight,
             (DockPlacement::Right, false) => IconName::PanelRightOpen,
             (DockPlacement::Bottom, true) => IconName::PanelBottom,
             (DockPlacement::Bottom, false) => IconName::PanelBottomOpen,
-            (DockPlacement::Center, _) => return None,
+            (DockPlacement::Center, _) => {
+                return None;
+            }
         };
 
         let area = self.shared.area().clone();
@@ -346,7 +408,7 @@ impl TabGroupSkin {
                     _ = area.update(cx, |area, cx| {
                         toggle_dock_by_user(area, placement, window, cx)
                     });
-                }),
+                })
         )
     }
 
@@ -356,7 +418,7 @@ impl TabGroupSkin {
         &self,
         group: &Rc<TabGroupContext>,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut App
     ) -> Option<Div> {
         if group.is_collapsed() {
             return None;
@@ -374,9 +436,10 @@ impl TabGroupSkin {
         let panel = handle.map(|handle| handle.panel());
         // Only a panel's own entries can still fill the menu, and only asking
         // the panel tells; the common configurations never reach the probe.
-        let has_menu = closable
-            || menu_zoom
-            || panel.as_ref().is_some_and(|panel| {
+        let has_menu =
+            closable ||
+            menu_zoom ||
+            panel.as_ref().is_some_and(|panel| {
                 let focus_handle = self.menu_probe_focus.get_or_init(|| cx.focus_handle());
                 let probe = PopupMenu::with_focus_handle(focus_handle.clone());
                 panel.dropdown_menu(probe, window, cx).has_enabled_items()
@@ -396,9 +459,7 @@ impl TabGroupSkin {
                 .occlude()
                 .when_some(buttons, |this, buttons| {
                     this.children(
-                        buttons
-                            .into_iter()
-                            .map(|button| button.xsmall().ghost().tab_stop(false)),
+                        buttons.into_iter().map(|button| button.xsmall().ghost().tab_stop(false))
                     )
                 })
                 .when_some(zoom, |this, (id, icon, tooltip)| {
@@ -418,7 +479,7 @@ impl TabGroupSkin {
                             .on_click({
                                 let group = group.clone();
                                 move |_, window, cx| group.toggle_zoom(window, cx)
-                            }),
+                            })
                     )
                 })
                 .when(has_menu, |this| {
@@ -437,12 +498,12 @@ impl TabGroupSkin {
                                     menu_zoom,
                                     closable,
                                     window,
-                                    cx,
+                                    cx
                                 )
                             })
-                            .anchor(Anchor::TopRight),
+                            .anchor(Anchor::TopRight)
                     )
-                }),
+                })
         )
     }
 
@@ -452,13 +513,14 @@ impl TabGroupSkin {
         group: &Rc<TabGroupContext>,
         ix: usize,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut App
     ) -> AnyElement {
         let panel = &group.panels()[ix];
         let left_button = self.dock_toggle_button(DockPlacement::Left, group, cx);
         let bottom_button = self.dock_toggle_button(DockPlacement::Bottom, group, cx);
         let right_button = self.dock_toggle_button(DockPlacement::Right, group, cx);
-        let has_leading = left_button.is_some() || bottom_button.is_some();
+        let has_leading =
+            left_button.is_some() || bottom_button.is_some() || pinned_tab_count(group, cx) > 0;
         let handle = PanelHandle::of(panel);
         let title_style = handle.and_then(|handle| handle.title_style(cx));
         // A collapsed strip has no content, so nothing is rearranged in it.
@@ -470,7 +532,7 @@ impl TabGroupSkin {
             .id("tab-title")
             .flex_row_dir(cx)
             .justify_between()
-            .h(px(30.))
+            .h(px(30.0))
             .py_2()
             .ps(rems(0.75), cx)
             .pe(rems(0.5), cx)
@@ -494,7 +556,7 @@ impl TabGroupSkin {
                         .me(rems(0.25), cx)
                         .gap_1()
                         .children(left_button)
-                        .children(bottom_button),
+                        .children(bottom_button)
                 )
             })
             .child(
@@ -518,7 +580,7 @@ impl TabGroupSkin {
                                 })
                             }
                         })
-                    }),
+                    })
             )
             .children(handle.and_then(|handle| handle.title_suffix(window, cx)))
             .child(
@@ -527,7 +589,7 @@ impl TabGroupSkin {
                     .ms(rems(0.25), cx)
                     .gap_1()
                     .children(self.render_toolbar(group, window, cx))
-                    .children(right_button),
+                    .children(right_button)
             )
             // The title row stands in for the tab strip, so a tab dropped on
             // it joins the group, as it would on the group's content. Its own
@@ -557,12 +619,13 @@ impl TabGroupSkin {
         group: &Rc<TabGroupContext>,
         visible: &[usize],
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut App
     ) -> AnyElement {
         let left_button = self.dock_toggle_button(DockPlacement::Left, group, cx);
         let bottom_button = self.dock_toggle_button(DockPlacement::Bottom, group, cx);
         let right_button = self.dock_toggle_button(DockPlacement::Right, group, cx);
-        let has_leading = left_button.is_some() || bottom_button.is_some();
+        let has_leading =
+            left_button.is_some() || bottom_button.is_some() || pinned_tab_count(group, cx) > 0;
         let collapsed = group.is_collapsed();
         let opens_dock = collapsed && self.in_closed_bottom_dock(group, cx);
         // `ScrollHandle` indexes the strip's children in layout order, not
@@ -573,12 +636,28 @@ impl TabGroupSkin {
 
         let droppable = group.is_droppable();
         let tabs_count = group.panels().len();
+        let pinned_bounds = Rc::new(Cell::new(None::<gpui::Bounds<gpui::Pixels>>));
+        let strip_bounds = Rc::new(
+            RefCell::new(
+                vec![
+            None::<gpui::Bounds<gpui::Pixels>>;
+            tabs_count
+        ]
+            )
+        );
         let active_ix = group.active_ix();
         let displayed = group.active_panel().map(|panel| panel.panel_id(cx));
-        // `is_panel_closable` looks the panel up in the group, so asking it
-        // once, for any closable panel, answers the group's part for all tabs.
-        let closes_tabs = !collapsed
-            && group
+        let pinned_count = pinned_tab_count(group, cx);
+
+        let visible: Vec<usize> = visible
+            .iter()
+            .copied()
+            .filter(|&ix| ix >= pinned_count)
+            .collect();
+
+        let closes_tabs =
+            !collapsed &&
+            group
                 .panels()
                 .iter()
                 .find(|panel| panel.closable(cx))
@@ -599,23 +678,54 @@ impl TabGroupSkin {
             }
         }
 
-        TabBar::new("tab-bar")
+        let tab_bar = TabBar::new("tab-bar")
+            .on_tab_bounds({
+                let strip_bounds = strip_bounds.clone();
+                let visible = visible.clone();
+                move |index, rect| {
+                    if let Some(&panel_index) = visible.get(index) {
+                        strip_bounds.borrow_mut()[panel_index] = Some(rect);
+                    }
+                }
+            })
             .track_scroll(&self.scroll_handle)
             .when(has_leading, |this| {
                 this.prefix(
                     h_flex()
+                        .on_prepaint({
+                            let pinned_bounds = pinned_bounds.clone();
+                            move |bounds, _, _| pinned_bounds.set(Some(bounds))
+                        })
                         .items_center()
                         .top_0()
                         // Overlap the first tab by 1px so their borders don't double up.
-                        .inset_e(-px(1.), cx)
-                        .border_e(px(1.), cx)
+                        .inset_e(-px(1.0), cx)
+                        .border_e(px(1.0), cx)
                         .border_b_1()
                         .h_full()
                         .border_color(cx.theme().border)
                         .bg(cx.theme().tokens.tab_bar)
-                        .px_2()
+                        .when(pinned_tab_count(group, cx) == 0, |this| this.px_2())
+                        .children(
+                            group
+                                .panels()
+                                .iter()
+                                .take(pinned_tab_count(group, cx))
+                                .enumerate()
+                                .map(|(ix, panel)| {
+                                    let owner = group.clone();
+                                    Tab::new()
+                                        .ix(ix)
+                                        .tab_bar_prefix(false)
+                                        .selected(!collapsed && Some(panel.panel_id(cx)) == displayed)
+                                        .child(panel_title(panel, window, cx))
+                                        .on_click(move |_, window, cx| {
+                                            owner.select_tab(ix, window, cx)
+                                        })
+                                })
+                        )
                         .children(left_button)
-                        .children(bottom_button),
+                        .children(bottom_button)
                 )
             })
             .children(
@@ -628,13 +738,16 @@ impl TabGroupSkin {
                         let handle = PanelHandle::of(panel);
                         let drag = tab_drag(group, ix, cx);
 
+                        let tab_bounds = strip_bounds.clone();
                         Tab::new()
                             .ix(ix)
                             .debug_selector(move || format!("{TAB_SELECTOR}-{ix}"))
                             .tab_bar_prefix(has_leading)
-                            .map(|this| match handle.and_then(|handle| handle.tab_name(cx)) {
-                                Some(tab_name) => this.child(tab_name),
-                                None => this.child(panel_title(panel, window, cx)),
+                            .map(|this| {
+                                match handle.and_then(|handle| handle.tab_name(cx)) {
+                                    Some(tab_name) => this.child(tab_name),
+                                    None => this.child(panel_title(panel, window, cx)),
+                                }
                             })
                             .when(can_close, |this| {
                                 let group = group.clone();
@@ -647,45 +760,42 @@ impl TabGroupSkin {
                             })
                             // Stop propagation so the close button closes by id
                             // without also selecting the tab.
-                            .when(
-                                can_close && self.shared.close_button_visible.get(),
-                                |this| {
-                                    this.suffix(
-                                        Button::new(("close-tab", ix))
-                                            .icon(IconName::Close)
-                                            .accessibility_label(t!("Dock.Close"))
-                                            .xsmall()
-                                            // The regular ghost hover matches the
-                                            // inactive tab bar background in the
-                                            // default theme. Use a stronger theme
-                                            // surface while keeping a transparent
-                                            // idle background and no border.
-                                            .custom(
-                                                ButtonCustomVariant::new(cx)
-                                                    .foreground(cx.theme().secondary_foreground)
-                                                    .hover(*cx.theme().tokens.secondary_hover)
-                                                    .active(*cx.theme().tokens.secondary_active),
-                                            )
-                                            // The 20px XS button has a 12px icon:
-                                            // 4px inside plus 8px outside matches
-                                            // the label's 12px leading padding.
-                                            // Offset the label's own 12px right
-                                            // padding and the tab's 4px gap so the
-                                            // text-to-icon distance is also 12px.
-                                            .ms(-px(8.), cx)
-                                            .me(rems(0.5), cx)
-                                            .tab_stop(false)
-                                            .debug_selector(|| CLOSE_BUTTON_SELECTOR.to_string())
-                                            .on_click({
-                                                let group = group.clone();
-                                                move |_, window, cx| {
-                                                    cx.stop_propagation();
-                                                    group.close(panel_id, window, cx);
-                                                }
-                                            }),
-                                    )
-                                },
-                            )
+                            .when(can_close && self.shared.close_button_visible.get(), |this| {
+                                this.suffix(
+                                    Button::new(("close-tab", ix))
+                                        .icon(IconName::Close)
+                                        .accessibility_label(t!("Dock.Close"))
+                                        .xsmall()
+                                        // The regular ghost hover matches the
+                                        // inactive tab bar background in the
+                                        // default theme. Use a stronger theme
+                                        // surface while keeping a transparent
+                                        // idle background and no border.
+                                        .custom(
+                                            ButtonCustomVariant::new(cx)
+                                                .foreground(cx.theme().secondary_foreground)
+                                                .hover(*cx.theme().tokens.secondary_hover)
+                                                .active(*cx.theme().tokens.secondary_active)
+                                        )
+                                        // The 20px XS button has a 12px icon:
+                                        // 4px inside plus 8px outside matches
+                                        // the label's 12px leading padding.
+                                        // Offset the label's own 12px right
+                                        // padding and the tab's 4px gap so the
+                                        // text-to-icon distance is also 12px.
+                                        .ms(-px(8.0), cx)
+                                        .me(rems(0.5), cx)
+                                        .tab_stop(false)
+                                        .debug_selector(|| CLOSE_BUTTON_SELECTOR.to_string())
+                                        .on_click({
+                                            let group = group.clone();
+                                            move |_, window, cx| {
+                                                cx.stop_propagation();
+                                                group.close(panel_id, window, cx);
+                                            }
+                                        })
+                                )
+                            })
                             // A collapsed group shows no tab as active: the
                             // strip is a way back in, not a selection. The
                             // comparison is against the panel on screen, not
@@ -710,7 +820,7 @@ impl TabGroupSkin {
                                                 area,
                                                 DockPlacement::Bottom,
                                                 window,
-                                                cx,
+                                                cx
                                             )
                                         });
                                     }
@@ -731,42 +841,61 @@ impl TabGroupSkin {
                                             })
                                         }
                                     })
-                                })
-                                .when(droppable, |this| {
-                                    this.drag_over::<DragPanel>(|this, _, _, cx| {
-                                        this.rounded_s(px(0.), cx)
-                                            .border_s(px(2.), cx)
-                                            .border_e(px(0.), cx)
-                                            .border_color(cx.theme().drag_border)
-                                    })
-                                    .on_drop({
-                                        let group = group.clone();
-                                        move |drag: &DragPanel, window, cx| {
-                                            group.drop_panel(
-                                                drag.clone(),
-                                                Some(ix),
-                                                true,
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    })
-                                    .drag_over::<AnyDrag>(|this, _, _, cx| {
-                                        this.rounded_s(px(0.), cx)
-                                            .border_s(px(2.), cx)
-                                            .border_e(px(0.), cx)
-                                            .border_color(cx.theme().drag_border)
-                                    })
-                                    .on_drop({
-                                        let group = group.clone();
-                                        move |item: &AnyDrag, window, cx| {
-                                            group.drop_item(item.clone(), None, window, cx);
-                                        }
-                                    })
+                                }).when(droppable, |this| {
+                                    this.drag_over::<DragPanel>(|style, _, _, _| style)
+                                        .on_drop({
+                                            let group = group.clone();
+                                            let bounds = tab_bounds.clone();
+                                            move |drag: &DragPanel, window, cx| {
+                                                let after =
+                                                    window.mouse_position().x >
+                                                    bounds
+                                                        .borrow()
+                                                        [ix].map(|rect| rect.center().x)
+                                                        .unwrap_or(window.mouse_position().x);
+                                                let slot = ix + usize::from(after);
+                                                let source = (drag.source() == group.node())
+                                                    .then(|| {
+                                                        group
+                                                            .panels()
+                                                            .iter()
+                                                            .position(|panel| {
+                                                                panel.panel_id(cx) == drag.panel()
+                                                            })
+                                                    })
+                                                    .flatten();
+                                                let target = tab_insertion_index(
+                                                    slot.max(pinned_tab_count(&group, cx)),
+                                                    source
+                                                );
+                                                if source == Some(target) {
+                                                    return;
+                                                }
+                                                group.drop_panel(
+                                                    drag.clone(),
+                                                    Some(target),
+                                                    true,
+                                                    window,
+                                                    cx
+                                                );
+                                            }
+                                        })
+                                        .drag_over::<AnyDrag>(|this, _, _, cx| {
+                                            this.rounded_s(px(0.0), cx)
+                                                .border_s(px(2.0), cx)
+                                                .border_e(px(0.0), cx)
+                                                .border_color(cx.theme().drag_border)
+                                        })
+                                        .on_drop({
+                                            let group = group.clone();
+                                            move |item: &AnyDrag, window, cx| {
+                                                group.drop_item(item.clone(), None, window, cx);
+                                            }
+                                        })
                                 })
                             })
                     })
-                    .collect::<Vec<_>>(),
+                    .collect::<Vec<_>>()
             )
             .last_empty_space(
                 // Empty space so a panel can be moved past the last tab.
@@ -779,31 +908,40 @@ impl TabGroupSkin {
                     .flex_grow_1()
                     .min_w_16()
                     .when(droppable, |this| {
-                        this.drag_over::<DragPanel>(|this, _, _, cx| {
-                            this.bg(cx.theme().tokens.drop_target)
-                        })
-                        .on_drop({
-                            let group = group.clone();
-                            let node = group.node();
-                            move |drag: &DragPanel, window, cx| {
-                                // A panel dropped past its own last tab lands
-                                // in the final slot; one from elsewhere is
-                                // appended. Either way it becomes active, as
-                                // on a tab or the title row.
-                                let ix = (drag.source() == node).then(|| tabs_count - 1);
-                                group.drop_panel(drag.clone(), ix, true, window, cx);
-                            }
-                        })
-                        .drag_over::<AnyDrag>(|this, _, _, cx| {
-                            this.bg(cx.theme().tokens.drop_target)
-                        })
-                        .on_drop({
-                            let group = group.clone();
-                            move |item: &AnyDrag, window, cx| {
-                                group.drop_item(item.clone(), None, window, cx);
-                            }
-                        })
-                    }),
+                        this.drag_over::<DragPanel>(|this, _, _, _| this)
+                            .on_drop({
+                                let group = group.clone();
+
+                                move |drag: &DragPanel, window, cx| {
+                                    let source = (drag.source() == group.node())
+                                        .then(|| {
+                                            group
+                                                .panels()
+                                                .iter()
+                                                .position(
+                                                    |panel| panel.panel_id(cx) == drag.panel()
+                                                )
+                                        })
+                                        .flatten();
+
+                                    let target = tab_insertion_index(tabs_count, source);
+
+                                    if source == Some(target) {
+                                        return;
+                                    }
+
+                                    group.drop_panel(drag.clone(), Some(target), true, window, cx);
+                                }
+                            })
+                            .drag_over::<AnyDrag>(|this, _, _, _| this)
+                            .on_drop({
+                                let group = group.clone();
+
+                                move |item: &AnyDrag, window, cx| {
+                                    group.drop_item(item.clone(), None, window, cx);
+                                }
+                            })
+                    })
             )
             .when(!collapsed, |this| {
                 let title_suffix = group
@@ -820,19 +958,137 @@ impl TabGroupSkin {
                     h_flex()
                         .items_center()
                         .top_0()
-                        .inset_e(px(0.), cx)
+                        .inset_e(px(0.0), cx)
                         .border_b_1()
                         .h_full()
                         .border_color(cx.theme().border)
                         .bg(cx.theme().tokens.tab_bar)
-                        .when(has_controls, |this| this.border_s(px(1.), cx).px_2())
+                        .when(has_controls, |this| this.border_s(px(1.0), cx).px_2())
                         .gap_1()
                         .children(title_suffix)
                         .children(toolbar)
                         .children(right_button)
-                        .debug_selector(|| TAB_BAR_SUFFIX_SELECTOR.to_string()),
+                        .debug_selector(|| TAB_BAR_SUFFIX_SELECTOR.to_string())
                 )
             })
+            .into_any_element();
+
+        div()
+            .id("dock-tab-strip-overlay")
+            .when(droppable && !collapsed, |strip| {
+                strip.on_drop({
+                    let group = group.clone();
+                    let measured = strip_bounds.clone();
+                    let pinned_bounds = pinned_bounds.clone();
+                    move |drag: &DragPanel, window, cx| {
+                        let last = measured
+                            .borrow()
+                            .iter()
+                            .rev()
+                            .flatten()
+                            .next()
+                            .copied()
+                            .or_else(|| pinned_bounds.get());
+                        let Some(last) = last else {
+                            return;
+                        };
+                        if window.mouse_position().x < last.right() {
+                            return;
+                        }
+                        // The entire trailing strip accepts append, including
+                        // toolbar space beyond the last visible tab.
+                        let source = (drag.source() == group.node())
+                            .then(|| {
+                                group
+                                    .panels()
+                                    .iter()
+                                    .position(|panel| panel.panel_id(cx) == drag.panel())
+                            })
+                            .flatten();
+                        let target = tab_insertion_index(tabs_count, source);
+                        if source != Some(target) {
+                            group.drop_panel(drag.clone(), Some(target), true, window, cx);
+                        }
+                    }
+                })
+            })
+            .on_drag_move(|_: &gpui::DragMoveEvent<DragPanel>, window, _| window.refresh())
+            .on_drag_move(|_: &gpui::DragMoveEvent<AnyDrag>, window, _| window.refresh())
+            .relative()
+            .w_full()
+            .flex_none()
+            .child(tab_bar)
+            .child(
+                gpui
+                    ::canvas(
+                        |bounds, _, _| bounds,
+                        move |_, bounds, window, cx| {
+                            if
+                                !droppable ||
+                                collapsed ||
+                                !cx.has_active_drag() ||
+                                !bounds.contains(&window.mouse_position())
+                            {
+                                return;
+                            }
+                            let measured = strip_bounds.borrow();
+                            let tabs: Vec<_> = measured.iter().flatten().copied().collect();
+                            if tabs.is_empty() {
+                                if let Some(pinned) = pinned_bounds.get() {
+                                    if window.mouse_position().x >= pinned.right() {
+                                        window.paint_quad(
+                                            gpui::fill(
+                                                gpui::Bounds::new(
+                                                    gpui::point(pinned.right(), bounds.top()),
+                                                    gpui::size(px(2.0), bounds.size.height)
+                                                ),
+                                                cx.theme().drag_border
+                                            )
+                                        );
+                                    }
+                                }
+                                return;
+                            }
+                            let mouse_x = window.mouse_position().x;
+                            let slot = tabs
+                                .iter()
+                                .position(|tab| mouse_x < tab.center().x)
+                                .unwrap_or(tabs.len());
+                            // Each insertion gap has one coordinate, regardless of which
+                            // neighbouring tab currently owns the pointer hitbox.
+                            let x = if slot == 0 {
+                                tabs[0].left()
+                            } else if slot == tabs.len() {
+                                tabs[slot - 1].right()
+                            } else {
+                                tabs[slot].left()
+                            };
+                            if x < bounds.left() || x > bounds.right() {
+                                return;
+                            }
+                            window.paint_quad(
+                                gpui::fill(
+                                    gpui::Bounds::new(
+                                        gpui::point(
+                                            if slot == tabs.len() {
+                                                x - px(2.0)
+                                            } else {
+                                                x
+                                            },
+                                            tabs[0].top()
+                                        ),
+                                        gpui::size(px(2.0), tabs[0].size.height)
+                                    ),
+                                    cx.theme().drag_border
+                                )
+                            );
+                        }
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+            )
             .into_any_element()
     }
 }
@@ -863,8 +1119,7 @@ impl TabGroupRenderer for TabGroupSkin {
                         }
                         group.toggle_zoom(window, cx);
                     }
-                })
-                .on_action(move |_: &ClosePanel, window, cx| {
+                }).on_action(move |_: &ClosePanel, window, cx| {
                     let Some(panel) = group.active_panel() else {
                         return;
                     };
@@ -878,7 +1133,7 @@ impl TabGroupRenderer for TabGroupSkin {
         &self,
         group: &TabGroupContext,
         _: &mut Window,
-        cx: &mut App,
+        cx: &mut App
     ) -> Stateful<Div> {
         let visible = group
             .panels()
@@ -886,22 +1141,25 @@ impl TabGroupRenderer for TabGroupSkin {
             .filter(|panel| panel.visible(cx))
             .take(2)
             .count();
-        let padded = self.draws_tab_strip(visible)
-            && group
+        let padded =
+            self.draws_tab_strip(visible) &&
+            group
                 .active_panel()
                 .and_then(PanelHandle::of)
                 .is_none_or(|handle| handle.inner_padding(cx));
 
         // The fill and the collapsed-group exception are base's; the padding
         // is this skin's, and is the only reason this hook is implemented.
-        div().id("active-panel").when(padded, |this| this.pt_2())
+        div()
+            .id("active-panel")
+            .when(padded, |this| this.pt_2())
     }
 
     fn render_tab_bar(
         &self,
         group: &TabGroupContext,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut App
     ) -> AnyElement {
         let visible: Vec<usize> = group
             .panels()
@@ -929,7 +1187,7 @@ impl TabGroupRenderer for TabGroupSkin {
         panel: AnyView,
         group: &TabGroupContext,
         _: &mut Window,
-        _: &mut App,
+        _: &mut App
     ) -> AnyElement {
         if group.is_collapsed() {
             return Empty.into_any_element();
@@ -948,7 +1206,7 @@ impl TabGroupRenderer for TabGroupSkin {
         &self,
         indicator: DropIndicator,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut App
     ) -> Option<AnyElement> {
         let to = indicator.to();
         // The placeholder chases the drop it would land in. Its rect was
@@ -960,20 +1218,8 @@ impl TabGroupRenderer for TabGroupSkin {
         let placeholder_spring = cx.theme().motion_tokens().spring_move.with_epsilon(0.5);
         let left = spring((id, "left"), to.origin().x, placeholder_spring, window, cx);
         let top = spring((id, "top"), to.origin().y, placeholder_spring, window, cx);
-        let width = spring(
-            (id, "width"),
-            to.size().width,
-            placeholder_spring,
-            window,
-            cx,
-        );
-        let height = spring(
-            (id, "height"),
-            to.size().height,
-            placeholder_spring,
-            window,
-            cx,
-        );
+        let width = spring((id, "width"), to.size().width, placeholder_spring, window, cx);
+        let height = spring((id, "height"), to.size().height, placeholder_spring, window, cx);
 
         Some(
             div()
@@ -983,31 +1229,32 @@ impl TabGroupRenderer for TabGroupSkin {
                 .top(top)
                 .w(width)
                 .h(height)
-                .into_any_element(),
+                .into_any_element()
         )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        cell::{Cell, RefCell},
-        sync::Arc,
-    };
+    use std::{ cell::{ Cell, RefCell }, sync::Arc };
 
     use gpui::{
-        Entity, EventEmitter, FocusHandle, Focusable, Modifiers, MouseButton, Pixels,
-        TestAppContext, VisualTestContext,
+        Entity,
+        EventEmitter,
+        FocusHandle,
+        Focusable,
+        Modifiers,
+        MouseButton,
+        Pixels,
+        TestAppContext,
+        VisualTestContext,
     };
-    use gpui_base::dock::{DockArea, DockAreaRenderer, DockLayout, DockPlacement, PanelEvent};
+    use gpui_base::dock::{ DockArea, DockAreaRenderer, DockLayout, DockPlacement, PanelEvent };
 
     use super::*;
     use crate::{
         ElementExt as _,
-        dock::{
-            DockSkin, Panel, panel_handle,
-            test_support::{HideableProbe, MeasuredProbe},
-        },
+        dock::{ DockSkin, Panel, panel_handle, test_support::{ HideableProbe, MeasuredProbe } },
         menu::PopupMenuItem,
     };
 
@@ -1061,7 +1308,7 @@ mod tests {
             &self,
             group: &TabGroupContext,
             _: &mut Window,
-            cx: &mut App,
+            cx: &mut App
         ) -> AnyElement {
             let mut log = self.log.borrow_mut();
             for ix in 0..group.panels().len() {
@@ -1084,12 +1331,8 @@ mod tests {
     }
 
     fn recording_area(
-        cx: &mut TestAppContext,
-    ) -> (
-        Entity<DockArea>,
-        Rc<RefCell<Recorded>>,
-        &mut VisualTestContext,
-    ) {
+        cx: &mut TestAppContext
+    ) -> (Entity<DockArea>, Rc<RefCell<Recorded>>, &mut VisualTestContext) {
         cx.update(|cx| {
             crate::init(cx);
         });
@@ -1130,14 +1373,8 @@ mod tests {
 
         cx.update(|window, cx| {
             let layout = DockLayout::h_split()
-                .child(
-                    DockLayout::tabs().panel_view(panel_handle(Probe::new(cx)), cx),
-                    None,
-                )
-                .child(
-                    DockLayout::tabs().panel_view(panel_handle(Probe::new(cx)), cx),
-                    None,
-                );
+                .child(DockLayout::tabs().panel_view(panel_handle(Probe::new(cx)), cx), None)
+                .child(DockLayout::tabs().panel_view(panel_handle(Probe::new(cx)), cx), None);
             area.update(cx, |area, cx| area.set_center(layout, window, cx));
         });
         cx.run_until_parked();
@@ -1275,7 +1512,7 @@ mod tests {
     /// itself would pass with the bug in place.
     fn drew_zoom_control(
         cx: &mut TestAppContext,
-        panel: impl FnOnce(&mut App) -> Arc<dyn gpui_base::dock::PanelView>,
+        panel: impl FnOnce(&mut App) -> Arc<dyn gpui_base::dock::PanelView>
     ) -> bool {
         cx.update(|cx| {
             crate::init(cx);
@@ -1300,15 +1537,14 @@ mod tests {
     #[gpui::test]
     fn a_panel_base_will_not_zoom_gets_no_zoom_control(cx: &mut TestAppContext) {
         let drew = drew_zoom_control(cx, |cx| {
-            panel_handle(cx.new(|cx| UnzoomableProbe {
-                focus_handle: cx.focus_handle(),
-            }))
+            panel_handle(
+                cx.new(|cx| UnzoomableProbe {
+                    focus_handle: cx.focus_handle(),
+                })
+            )
         });
 
-        assert!(
-            !drew,
-            "the panel names a place for the control, but base refuses the zoom"
-        );
+        assert!(!drew, "the panel names a place for the control, but base refuses the zoom");
     }
 
     /// The other half: a panel that allows zoom and asks for a toolbar control
@@ -1318,10 +1554,7 @@ mod tests {
     fn a_zoomable_panel_gets_its_zoom_control(cx: &mut TestAppContext) {
         let drew = drew_zoom_control(cx, |cx| panel_handle(ToolbarZoomProbe::new(cx)));
 
-        assert!(
-            drew,
-            "a zoomable panel asking for a toolbar control gets one"
-        );
+        assert!(drew, "a zoomable panel asking for a toolbar control gets one");
     }
 
     /// What a [`MenuProbe`] adds to the ellipsis menu.
@@ -1365,14 +1598,13 @@ mod tests {
             &mut self,
             menu: PopupMenu,
             _: &mut Window,
-            _: &mut Context<Self>,
+            _: &mut Context<Self>
         ) -> PopupMenu {
             match self.entries {
                 MenuEntries::Nothing => menu,
                 MenuEntries::Enabled => menu.menu("Info", Box::new(ToggleZoom)),
                 MenuEntries::Inert => {
-                    menu.label("Info")
-                        .menu_with_disabled("Later", Box::new(ToggleZoom), true)
+                    menu.label("Info").menu_with_disabled("Later", Box::new(ToggleZoom), true)
                 }
             }
         }
@@ -1396,7 +1628,7 @@ mod tests {
     /// bar drew the ellipsis menu button.
     fn drew_menu_button(
         cx: &mut TestAppContext,
-        layout: impl FnOnce(&mut App) -> DockLayout,
+        layout: impl FnOnce(&mut App) -> DockLayout
     ) -> bool {
         cx.update(|cx| {
             crate::init(cx);
@@ -1419,7 +1651,7 @@ mod tests {
     /// cannot close it.
     fn lone_menu_probe(
         zoom: Option<PanelControl>,
-        entries: MenuEntries,
+        entries: MenuEntries
     ) -> impl FnOnce(&mut App) -> DockLayout {
         move |cx| DockLayout::tabs().panel_view(panel_handle(MenuProbe::new(zoom, entries, cx)), cx)
     }
@@ -1428,30 +1660,24 @@ mod tests {
     fn a_menu_with_nothing_to_choose_draws_no_button(cx: &mut TestAppContext) {
         let drew = drew_menu_button(
             cx,
-            lone_menu_probe(Some(PanelControl::Toolbar), MenuEntries::Nothing),
+            lone_menu_probe(Some(PanelControl::Toolbar), MenuEntries::Nothing)
         );
 
-        assert!(
-            !drew,
-            "zoom is in the toolbar, the panel cannot be closed and adds nothing"
-        );
+        assert!(!drew, "zoom is in the toolbar, the panel cannot be closed and adds nothing");
     }
 
     #[gpui::test]
     fn a_menu_of_inert_entries_draws_no_button(cx: &mut TestAppContext) {
         let drew = drew_menu_button(cx, lone_menu_probe(None, MenuEntries::Inert));
 
-        assert!(
-            !drew,
-            "a label and a disabled item give the user nothing to choose"
-        );
+        assert!(!drew, "a label and a disabled item give the user nothing to choose");
     }
 
     #[gpui::test]
     fn a_panel_with_its_own_entries_draws_the_button(cx: &mut TestAppContext) {
         let drew = drew_menu_button(
             cx,
-            lone_menu_probe(Some(PanelControl::Toolbar), MenuEntries::Enabled),
+            lone_menu_probe(Some(PanelControl::Toolbar), MenuEntries::Enabled)
         );
 
         assert!(drew, "the panel's own entry needs the menu");
@@ -1461,7 +1687,7 @@ mod tests {
     fn zoom_in_the_menu_draws_the_button(cx: &mut TestAppContext) {
         let drew = drew_menu_button(
             cx,
-            lone_menu_probe(Some(PanelControl::Menu), MenuEntries::Nothing),
+            lone_menu_probe(Some(PanelControl::Menu), MenuEntries::Nothing)
         );
 
         assert!(drew, "zoom is offered from the menu");
@@ -1474,23 +1700,20 @@ mod tests {
                 .child(
                     DockLayout::tabs().panel_view(
                         panel_handle(MenuProbe::new(None, MenuEntries::Nothing, cx)),
-                        cx,
+                        cx
                     ),
-                    None,
+                    None
                 )
                 .child(
                     DockLayout::tabs().panel_view(
                         panel_handle(MenuProbe::new(None, MenuEntries::Nothing, cx)),
-                        cx,
+                        cx
                     ),
-                    None,
+                    None
                 )
         });
 
-        assert!(
-            drew,
-            "a group beside another can close its panel from the menu"
-        );
+        assert!(drew, "a group beside another can close its panel from the menu");
     }
 
     /// The width of the tab bar's trailing controls for two plain panels in
@@ -1506,14 +1729,8 @@ mod tests {
 
         cx.update(|window, cx| {
             let layout = DockLayout::tabs()
-                .panel_view(
-                    panel_handle(MenuProbe::new(None, MenuEntries::Nothing, cx)),
-                    cx,
-                )
-                .panel_view(
-                    panel_handle(MenuProbe::new(None, MenuEntries::Nothing, cx)),
-                    cx,
-                );
+                .panel_view(panel_handle(MenuProbe::new(None, MenuEntries::Nothing, cx)), cx)
+                .panel_view(panel_handle(MenuProbe::new(None, MenuEntries::Nothing, cx)), cx);
             area.update(cx, |area, cx| {
                 area.set_center(layout, window, cx);
                 area.set_locked(locked, window, cx);
@@ -1521,17 +1738,14 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| crate::test_redraw(window, cx));
-        cx.debug_bounds(TAB_BAR_SUFFIX_SELECTOR)
-            .expect("a tab bar keeps its suffix")
-            .size
-            .width
+        cx.debug_bounds(TAB_BAR_SUFFIX_SELECTOR).expect("a tab bar keeps its suffix").size.width
     }
 
     #[gpui::test]
     fn a_tab_bar_without_controls_draws_no_divider(cx: &mut TestAppContext) {
         assert_eq!(
             tab_bar_suffix_width(cx, true),
-            px(0.),
+            px(0.0),
             "locked, no zoom, no entries: nothing to separate"
         );
     }
@@ -1539,7 +1753,7 @@ mod tests {
     #[gpui::test]
     fn a_tab_bar_with_controls_keeps_its_divider(cx: &mut TestAppContext) {
         assert!(
-            tab_bar_suffix_width(cx, false) > px(0.),
+            tab_bar_suffix_width(cx, false) > px(0.0),
             "unlocked, the group can close its panel from the menu"
         );
     }
@@ -1548,9 +1762,11 @@ mod tests {
     fn menu_labels(menu: &PopupMenu) -> Vec<String> {
         menu.menu_items
             .iter()
-            .filter_map(|item| match item {
-                PopupMenuItem::Item { label, .. } => Some(label.to_string()),
-                _ => None,
+            .filter_map(|item| {
+                match item {
+                    PopupMenuItem::Item { label, .. } => Some(label.to_string()),
+                    _ => None,
+                }
             })
             .collect()
     }
@@ -1576,10 +1792,7 @@ mod tests {
             let menu = panel_menu(PopupMenu::new(cx), None, true, true, true, window, cx);
             assert_eq!(
                 menu_labels(&menu),
-                vec![
-                    t!("Dock.Zoom Out").to_string(),
-                    t!("Dock.Close").to_string()
-                ]
+                vec![t!("Dock.Zoom Out").to_string(), t!("Dock.Close").to_string()]
             );
         });
     }
@@ -1598,8 +1811,8 @@ mod tests {
         cx.update(|cx| {
             crate::init(cx);
         });
-        let centre = Rc::new(Cell::new(px(0.)));
-        let bottom = Rc::new(Cell::new(px(0.)));
+        let centre = Rc::new(Cell::new(px(0.0)));
+        let bottom = Rc::new(Cell::new(px(0.0)));
         let (area, cx) = cx.add_window_view(|window, cx| {
             let skin = DockSkin::new(cx);
             DockArea::new("skin", None, window, cx).with_renderer(skin)
@@ -1617,20 +1830,20 @@ mod tests {
                     DockLayout::v_split().child(
                         DockLayout::h_split().child(
                             DockLayout::tabs().panel_view(panel_handle(centre_panel), cx),
-                            None,
+                            None
                         ),
-                        None,
+                        None
                     ),
                     window,
-                    cx,
+                    cx
                 );
                 area.set_dock(
                     DockPlacement::Bottom,
                     DockLayout::tabs().panel_view(panel_handle(bottom_panel), cx),
                     window,
-                    cx,
+                    cx
                 );
-                area.set_dock_size(DockPlacement::Bottom, px(200.), window, cx);
+                area.set_dock_size(DockPlacement::Bottom, px(200.0), window, cx);
             });
         });
         cx.run_until_parked();
@@ -1638,17 +1851,17 @@ mod tests {
 
         let window_height = cx.update(|window, _| window.viewport_size().height);
         assert!(
-            centre.get() > px(0.),
+            centre.get() > px(0.0),
             "the centre panel must receive height; it got {:?}",
             centre.get()
         );
         assert!(
-            bottom.get() > px(0.),
+            bottom.get() > px(0.0),
             "the bottom dock's panel must receive height; it got {:?}",
             bottom.get()
         );
         assert!(
-            centre.get() < window_height - px(150.),
+            centre.get() < window_height - px(150.0),
             "the centre must give the 200px bottom dock its share; the centre \
              got {:?} of {window_height:?}",
             centre.get()
@@ -1674,7 +1887,7 @@ mod tests {
         cx.update(|cx| {
             crate::init(cx);
         });
-        let heights: Vec<Rc<Cell<Pixels>>> = (0..3).map(|_| Rc::new(Cell::new(px(0.)))).collect();
+        let heights: Vec<Rc<Cell<Pixels>>> = (0..3).map(|_| Rc::new(Cell::new(px(0.0)))).collect();
         let (area, cx) = cx.add_window_view(|window, cx| {
             let skin = DockSkin::new(cx);
             DockArea::new("skin", None, window, cx).with_renderer(skin)
@@ -1689,19 +1902,19 @@ mod tests {
             area.update(cx, |area, cx| {
                 area.set_dock(
                     DockPlacement::Right,
-                    probes.iter().zip([260., 320., 200.]).fold(
-                        DockLayout::v_split(),
-                        |split, (probe, size)| {
+                    probes
+                        .iter()
+                        .zip([260.0, 320.0, 200.0])
+                        .fold(DockLayout::v_split(), |split, (probe, size)| {
                             split.child(
                                 DockLayout::tabs().panel_view(panel_handle(probe.clone()), cx),
-                                Some(px(size)),
+                                Some(px(size))
                             )
-                        },
-                    ),
+                        }),
                     window,
-                    cx,
+                    cx
                 );
-                area.set_dock_size(DockPlacement::Right, px(380.), window, cx);
+                area.set_dock_size(DockPlacement::Right, px(380.0), window, cx);
             });
             probes
         });
@@ -1717,10 +1930,13 @@ mod tests {
         // Each slot spends a tab bar out of its height and the probe under it
         // measures the rest, so the drawn slots account for the whole dock
         // once one tab bar per drawn slot is added back.
-        let drawn: Pixels = heights.iter().map(|height| height.get()).sum();
-        let bar = (dock_height - drawn) / 3.;
+        let drawn: Pixels = heights
+            .iter()
+            .map(|height| height.get())
+            .sum();
+        let bar = (dock_height - drawn) / 3.0;
         assert!(
-            bar > px(0.) && bar < px(60.),
+            bar > px(0.0) && bar < px(60.0),
             "the three slots fill the dock to begin with, one tab bar each; \
              that leaves {bar:?} per slot of {dock_height:?}"
         );
@@ -1728,14 +1944,14 @@ mod tests {
         // Every subset except "all three hidden", which gives the whole node
         // up to *its* parent and so has no container of its own to fill.
         for hidden in 1..0b111u8 {
-            let shown = (0..3).filter(|slot| hidden & (1 << slot) == 0);
+            let shown = (0..3).filter(|slot| (hidden & (1 << slot)) == 0);
             cx.update(|_, cx| {
                 for (slot, probe) in probes.iter().enumerate() {
                     // A sentinel, so a slot that stopped drawing is not read
                     // as one that kept the height it had.
-                    heights[slot].set(px(-1.));
+                    heights[slot].set(px(-1.0));
                     probe.update(cx, |probe, cx| {
-                        probe.set_visible(hidden & (1 << slot) == 0, cx)
+                        probe.set_visible((hidden & (1 << slot)) == 0, cx)
                     });
                 }
             });
@@ -1743,19 +1959,19 @@ mod tests {
             draw(cx);
 
             let mut count = 0;
-            let mut total = px(0.);
+            let mut total = px(0.0);
             for slot in shown {
                 assert_ne!(
                     heights[slot].get(),
-                    px(-1.),
+                    px(-1.0),
                     "hiding {hidden:03b}: slot {slot} is shown and must draw"
                 );
                 count += 1;
                 total += heights[slot].get();
             }
-            let empty = dock_height - total - bar * count as f32;
+            let empty = dock_height - total - bar * (count as f32);
             assert!(
-                empty.abs() < px(1.),
+                empty.abs() < px(1.0),
                 "hiding {hidden:03b}: the drawn slots must take the hidden \
                  ones' space between them; they left {empty:?} of \
                  {dock_height:?} empty"
@@ -1788,7 +2004,10 @@ mod tests {
         });
         cx.run_until_parked();
 
-        assert_eq!(cx.read(|cx| area.read(cx).is_zoomed()), false);
+        assert_eq!(
+            cx.read(|cx| area.read(cx).is_zoomed()),
+            false
+        );
         cx.dispatch_action(ToggleZoom);
         cx.run_until_parked();
         assert_eq!(
@@ -1799,7 +2018,10 @@ mod tests {
 
         cx.dispatch_action(ToggleZoom);
         cx.run_until_parked();
-        assert_eq!(cx.read(|cx| area.read(cx).is_zoomed()), false);
+        assert_eq!(
+            cx.read(|cx| area.read(cx).is_zoomed()),
+            false
+        );
     }
 
     /// Withholding the control withholds the whole affordance, keybinding
@@ -1857,7 +2079,7 @@ mod tests {
         cx.update(|cx| {
             crate::init(cx);
         });
-        let height = Rc::new(Cell::new(px(0.)));
+        let height = Rc::new(Cell::new(px(0.0)));
         let (area, cx) = cx.add_window_view(|window, cx| {
             let skin = DockSkin::new(cx);
             DockArea::new("skin", None, window, cx).with_renderer(skin)
@@ -1875,13 +2097,13 @@ mod tests {
         let window_height = cx.update(|window, _| window.viewport_size().height);
         let content = height.get();
         assert!(
-            content > px(0.),
+            content > px(0.0),
             "the panel must receive height; it got {content:?} in a {window_height:?} window"
         );
         // The tab bar is 30px and the padded content region adds none for a
         // single tab, so the panel should get nearly the whole window.
         assert!(
-            content > window_height - px(60.),
+            content > window_height - px(60.0),
             "the panel should fill what the tab bar leaves; it got {content:?} \
              of {window_height:?}"
         );
@@ -1968,7 +2190,7 @@ mod tests {
         cx.update(|cx| crate::init(cx));
 
         let measure = |cx: &mut TestAppContext, chromeless: bool| -> Pixels {
-            let height = Rc::new(Cell::new(px(0.)));
+            let height = Rc::new(Cell::new(px(0.0)));
             let (area, cx) = cx.add_window_view(|window, cx| {
                 let skin = DockSkin::new(cx);
                 DockArea::new("skin", None, window, cx).with_renderer(skin)
@@ -1976,10 +2198,12 @@ mod tests {
             let measured = height.clone();
             cx.update(|window, cx| {
                 let panel: Arc<dyn gpui_base::dock::PanelView> = if chromeless {
-                    panel_handle(cx.new(|cx| Chromeless {
-                        focus_handle: cx.focus_handle(),
-                        height: measured,
-                    }))
+                    panel_handle(
+                        cx.new(|cx| Chromeless {
+                            focus_handle: cx.focus_handle(),
+                            height: measured,
+                        })
+                    )
                 } else {
                     panel_handle(MeasuredProbe::new(measured, cx))
                 };
@@ -1993,10 +2217,10 @@ mod tests {
 
         let with_title = measure(cx, false);
         let without = measure(cx, true);
-        assert!(with_title > px(0.), "the probe must have been drawn");
+        assert!(with_title > px(0.0), "the probe must have been drawn");
         assert_eq!(
             without,
-            with_title + px(30.),
+            with_title + px(30.0),
             "the 30px the title bar took go to the panel instead"
         );
     }
@@ -2010,37 +2234,34 @@ mod tests {
 
         // The height the first panel gets in a group of `count` panels, the
         // ones after it hidden when `hide_rest` is set.
-        let measure =
-            |cx: &mut TestAppContext, style: PanelStyle, count: usize, hide_rest: bool| {
-                let height = Rc::new(Cell::new(px(0.)));
-                let mut skin = None;
-                let (area, cx) = cx.add_window_view(|window, cx| {
-                    let this = DockSkin::new(cx);
-                    skin = Some(this.clone());
-                    DockArea::new("skin", None, window, cx).with_renderer(this)
+        let measure = |cx: &mut TestAppContext, style: PanelStyle, count: usize, hide_rest: bool| {
+            let height = Rc::new(Cell::new(px(0.0)));
+            let mut skin = None;
+            let (area, cx) = cx.add_window_view(|window, cx| {
+                let this = DockSkin::new(cx);
+                skin = Some(this.clone());
+                DockArea::new("skin", None, window, cx).with_renderer(this)
+            });
+            let measured = height.clone();
+            cx.update(|window, cx| {
+                skin.expect("built with the area").set_panel_style(style, cx);
+                let first = panel_handle(MeasuredProbe::new(measured, cx));
+                let layout = (1..count).fold(DockLayout::tabs().panel_view(first, cx), |layout, _| {
+                    let rest = HideableProbe::new(Rc::new(Cell::new(px(0.0))), cx);
+                    rest.update(cx, |rest, cx| rest.set_visible(!hide_rest, cx));
+                    layout.panel_view(panel_handle(rest), cx)
                 });
-                let measured = height.clone();
-                cx.update(|window, cx| {
-                    skin.expect("built with the area")
-                        .set_panel_style(style, cx);
-                    let first = panel_handle(MeasuredProbe::new(measured, cx));
-                    let layout =
-                        (1..count).fold(DockLayout::tabs().panel_view(first, cx), |layout, _| {
-                            let rest = HideableProbe::new(Rc::new(Cell::new(px(0.))), cx);
-                            rest.update(cx, |rest, cx| rest.set_visible(!hide_rest, cx));
-                            layout.panel_view(panel_handle(rest), cx)
-                        });
-                    area.update(cx, |area, cx| area.set_center(layout, window, cx));
-                });
-                cx.run_until_parked();
-                cx.update(|window, cx| crate::test_redraw(window, cx));
-                height.get()
-            };
+                area.update(cx, |area, cx| area.set_center(layout, window, cx));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| crate::test_redraw(window, cx));
+            height.get()
+        };
 
         let title_row = measure(cx, PanelStyle::Auto, 1, false);
         let tab_strip = measure(cx, PanelStyle::Auto, 2, false);
         assert!(
-            tab_strip > px(0.) && tab_strip < title_row,
+            tab_strip > px(0.0) && tab_strip < title_row,
             "a tab strip pads the content below it: {tab_strip:?} vs {title_row:?}"
         );
         assert_eq!(
@@ -2111,7 +2332,7 @@ mod tests {
     fn close_button_bar(
         cx: &mut TestAppContext,
         closable: bool,
-        enabled: bool,
+        enabled: bool
     ) -> &mut VisualTestContext {
         cx.update(|cx| crate::init(cx));
         let mut skin = None;
@@ -2144,7 +2365,7 @@ mod tests {
         if enabled && closable {
             assert_eq!(
                 button.as_ref().map(|bounds| bounds.size.width),
-                Some(px(20.)),
+                Some(px(20.0)),
                 "the close button keeps the standard XS hover target"
             );
         }
@@ -2185,7 +2406,7 @@ mod tests {
                 gpui_base::test_support::find(
                     window,
                     &[],
-                    &gpui::ElementId::from(("close-tab", 0usize)),
+                    &gpui::ElementId::from(("close-tab", 0usize))
                 )
             })
             .expect("a closable panel's tab draws a close button");
@@ -2212,12 +2433,16 @@ mod tests {
                         .panel_view(panel_handle(panel), cx)
                         .panel_view(panel_handle(filler), cx),
                     window,
-                    cx,
+                    cx
                 )
             });
         });
 
-        for (visible, expected) in [(false, false), (true, true), (false, false)] {
+        for (visible, expected) in [
+            (false, false),
+            (true, true),
+            (false, false),
+        ] {
             cx.update(|_, cx| skin.set_close_button_visible(visible, cx));
             cx.run_until_parked();
             cx.update(|window, cx| crate::test_redraw(window, cx));
@@ -2296,9 +2521,7 @@ mod tests {
             let activated = inactive.read(cx).activated.clone();
             let inactive = panel_handle(inactive);
             let ids = (active.panel_id(cx), inactive.panel_id(cx));
-            let layout = DockLayout::tabs()
-                .panel_view(active, cx)
-                .panel_view(inactive, cx);
+            let layout = DockLayout::tabs().panel_view(active, cx).panel_view(inactive, cx);
             area.update(cx, |area, cx| area.set_center(layout, window, cx));
             (ids.0, ids.1, activated)
         });
@@ -2307,10 +2530,7 @@ mod tests {
         assert!(cx.debug_bounds(CLOSE_BUTTON_SELECTOR).is_none());
 
         let active = cx.debug_bounds("dock-tab-0").expect("active tab").center();
-        let inactive = cx
-            .debug_bounds("dock-tab-1")
-            .expect("inactive tab")
-            .center();
+        let inactive = cx.debug_bounds("dock-tab-1").expect("inactive tab").center();
         for (position, button, panel_id) in [
             (active, MouseButton::Middle, active_id),
             (inactive, MouseButton::Right, inactive_id),
@@ -2339,8 +2559,8 @@ mod tests {
             DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
         });
 
-        let (active_id, remaining_id, active_activated, remaining_activated) =
-            cx.update(|window, cx| {
+        let (active_id, remaining_id, active_activated, remaining_activated) = cx.update(
+            |window, cx| {
                 let active = TabProbe::new(true, cx);
                 let active_activated = active.read(cx).activated.clone();
                 let active = panel_handle(active);
@@ -2348,20 +2568,16 @@ mod tests {
                 let remaining_activated = remaining.read(cx).activated.clone();
                 let remaining = panel_handle(remaining);
                 let ids = (active.panel_id(cx), remaining.panel_id(cx));
-                let layout = DockLayout::tabs()
-                    .panel_view(active, cx)
-                    .panel_view(remaining, cx);
+                let layout = DockLayout::tabs().panel_view(active, cx).panel_view(remaining, cx);
                 area.update(cx, |area, cx| area.set_center(layout, window, cx));
                 (ids.0, ids.1, active_activated, remaining_activated)
-            });
+            }
+        );
         cx.run_until_parked();
         cx.update(|window, cx| crate::test_redraw(window, cx));
 
         assert!(active_activated.get(), "the first tab should be active");
-        assert!(
-            !remaining_activated.get(),
-            "the remaining tab should be inactive"
-        );
+        assert!(!remaining_activated.get(), "the remaining tab should be inactive");
 
         let active = cx.debug_bounds("dock-tab-0").expect("active tab").center();
         cx.simulate_mouse_down(active, MouseButton::Middle, Modifiers::none());
@@ -2391,7 +2607,7 @@ mod tests {
         let (area, cx) = cx.add_window_view(|window, cx| {
             DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
         });
-        cx.simulate_resize(gpui::size(px(300.), px(300.)));
+        cx.simulate_resize(gpui::size(px(300.0), px(300.0)));
         cx.update(|window, cx| {
             let layout = (0..8).fold(DockLayout::tabs(), |layout, _| {
                 layout.panel_view(panel_handle(Probe::new(cx)), cx)
@@ -2403,8 +2619,7 @@ mod tests {
 
         // `debug_bounds` takes a `'static` selector.
         let tab = |cx: &mut VisualTestContext, ix: usize| {
-            cx.debug_bounds(format!("{TAB_SELECTOR}-{ix}").leak())
-                .unwrap()
+            cx.debug_bounds(format!("{TAB_SELECTOR}-{ix}").leak()).unwrap()
         };
         let first_left = |cx: &mut VisualTestContext| tab(cx, 0).left();
         let start = first_left(cx);
@@ -2412,20 +2627,16 @@ mod tests {
         // show before the bar's toolbar.
         let clipped = (0..8)
             .map(|ix| tab(cx, ix))
-            .find(|tab| tab.right() > px(300.))
+            .find(|tab| tab.right() > px(300.0))
             .unwrap();
 
-        cx.simulate_click(
-            clipped.origin + gpui::point(px(4.), px(16.)),
-            Modifiers::none(),
-        );
+        cx.simulate_click(clipped.origin + gpui::point(px(4.0), px(16.0)), Modifiers::none());
         cx.update(|window, cx| crate::test_redraw(window, cx));
         assert_eq!(first_left(cx), start, "the first frame has not snapped");
 
         let mut lefts = Vec::new();
         for _ in 0..60 {
-            cx.executor()
-                .advance_clock(std::time::Duration::from_millis(16));
+            cx.executor().advance_clock(std::time::Duration::from_millis(16));
             cx.update(|window, cx| {
                 window.simulate_next_frame(cx);
                 crate::test_redraw(window, cx);
@@ -2448,7 +2659,7 @@ mod tests {
         let (area, cx) = cx.add_window_view(|window, cx| {
             DockArea::new("toggle", None, window, cx).with_renderer(DockSkin::new(cx))
         });
-        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+        cx.simulate_resize(gpui::size(px(800.0), px(600.0)));
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|window, cx| {
             let center = DockLayout::tabs().panel_view(panel_handle(Probe::new(cx)), cx);
@@ -2459,35 +2670,24 @@ mod tests {
             });
             let events = events.clone();
             cx.subscribe(&area, move |_, event: &crate::dock::DockToggleEvent, _| {
-                events
-                    .borrow_mut()
-                    .push((event.placement(), event.is_open()));
-            })
-            .detach();
+                events.borrow_mut().push((event.placement(), event.is_open()));
+            }).detach();
         });
         cx.run_until_parked();
         cx.update(|window, cx| crate::test_redraw(window, cx));
 
         let selector = format!("{DOCK_TOGGLE_SELECTOR}-{:?}", DockPlacement::Left).leak();
-        let button = cx
-            .debug_bounds(selector)
-            .expect("the left dock offers a toggle");
+        let button = cx.debug_bounds(selector).expect("the left dock offers a toggle");
         cx.simulate_click(button.center(), Modifiers::none());
         cx.run_until_parked();
         assert!(!cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Left)));
         assert_eq!(*events.borrow(), vec![(DockPlacement::Left, false)]);
 
         cx.update(|window, cx| {
-            area.update(cx, |area, cx| {
-                area.toggle_dock(DockPlacement::Left, window, cx)
-            });
+            area.update(cx, |area, cx| { area.toggle_dock(DockPlacement::Left, window, cx) });
         });
         cx.run_until_parked();
-        assert_eq!(
-            events.borrow().len(),
-            1,
-            "a toggle made by code is not reported"
-        );
+        assert_eq!(events.borrow().len(), 1, "a toggle made by code is not reported");
     }
 
     /// Clicking a tab on a collapsed bottom dock's strip opens the dock and
@@ -2498,7 +2698,7 @@ mod tests {
         let (area, cx) = cx.add_window_view(|window, cx| {
             DockArea::new("strip", None, window, cx).with_renderer(DockSkin::new(cx))
         });
-        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+        cx.simulate_resize(gpui::size(px(800.0), px(600.0)));
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|window, cx| {
             // Two panels: a group with one panel draws its title, not a tab bar.
@@ -2511,11 +2711,8 @@ mod tests {
             });
             let events = events.clone();
             cx.subscribe(&area, move |_, event: &crate::dock::DockToggleEvent, _| {
-                events
-                    .borrow_mut()
-                    .push((event.placement(), event.is_open()));
-            })
-            .detach();
+                events.borrow_mut().push((event.placement(), event.is_open()));
+            }).detach();
         });
         cx.run_until_parked();
         cx.update(|window, cx| crate::test_redraw(window, cx));
@@ -2533,7 +2730,7 @@ mod tests {
     /// the bottom edge. Returns the skin to change its settings.
     fn collapsed_bottom_dock(
         cx: &mut TestAppContext,
-        layouts: impl FnOnce(&mut App) -> (Option<DockLayout>, DockLayout),
+        layouts: impl FnOnce(&mut App) -> (Option<DockLayout>, DockLayout)
     ) -> (Entity<DockArea>, Rc<DockSkin>, &mut VisualTestContext) {
         cx.update(|cx| crate::init(cx));
         let mut skin = None;
@@ -2542,7 +2739,7 @@ mod tests {
             skin = Some(renderer.clone());
             DockArea::new("strip", None, window, cx).with_renderer(renderer)
         });
-        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+        cx.simulate_resize(gpui::size(px(800.0), px(600.0)));
         cx.update(|window, cx| {
             let (center, bottom) = layouts(cx);
             area.update(cx, |area, cx| {
@@ -2569,9 +2766,9 @@ mod tests {
     fn drag(cx: &mut VisualTestContext, from: gpui::Point<Pixels>, to: gpui::Point<Pixels>) {
         cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(
-            from + gpui::point(px(20.), px(0.)),
+            from + gpui::point(px(20.0), px(0.0)),
             MouseButton::Left,
-            Modifiers::none(),
+            Modifiers::none()
         );
         cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
@@ -2626,17 +2823,13 @@ mod tests {
             crate::test_redraw(window, cx);
         });
 
-        let row = cx
-            .debug_bounds(TITLE_SELECTOR)
-            .expect("the collapsed strip draws the title row");
+        let row = cx.debug_bounds(TITLE_SELECTOR).expect("the collapsed strip draws the title row");
         cx.simulate_click(row.center(), Modifiers::none());
         cx.run_until_parked();
         assert!(cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
 
         cx.update(|window, cx| {
-            area.update(cx, |area, cx| {
-                area.toggle_dock(DockPlacement::Bottom, window, cx)
-            });
+            area.update(cx, |area, cx| { area.toggle_dock(DockPlacement::Bottom, window, cx) });
             skin.set_toggle_button_visible(true, cx);
         });
         cx.run_until_parked();
@@ -2657,7 +2850,7 @@ mod tests {
     /// strip allowed it. Returns the center's left panel and the bottom's
     /// right one.
     fn title_rows_over_a_collapsed_strip(
-        cx: &mut TestAppContext,
+        cx: &mut TestAppContext
     ) -> (Entity<DockArea>, PanelId, PanelId, &mut VisualTestContext) {
         let mut ids = None;
         let (area, _skin, cx) = collapsed_bottom_dock(cx, |cx| {
@@ -2680,7 +2873,7 @@ mod tests {
         area: &Entity<DockArea>,
         placement: DockPlacement,
         panel: PanelId,
-        cx: &mut VisualTestContext,
+        cx: &mut VisualTestContext
     ) -> bool {
         cx.read(|cx| {
             area.read(cx)
@@ -2698,11 +2891,7 @@ mod tests {
     #[gpui::test]
     fn a_collapsed_title_row_takes_no_drop(cx: &mut TestAppContext) {
         let (area, center_left, _, cx) = title_rows_over_a_collapsed_strip(cx);
-        drag(
-            cx,
-            gpui::point(px(40.), px(15.)),
-            gpui::point(px(460.), px(585.)),
-        );
+        drag(cx, gpui::point(px(40.0), px(15.0)), gpui::point(px(460.0), px(585.0)));
         assert!(holds(&area, DockPlacement::Center, center_left, cx));
     }
 
@@ -2710,11 +2899,7 @@ mod tests {
     #[gpui::test]
     fn a_collapsed_title_row_starts_no_drag(cx: &mut TestAppContext) {
         let (area, _, bottom_right, cx) = title_rows_over_a_collapsed_strip(cx);
-        drag(
-            cx,
-            gpui::point(px(440.), px(585.)),
-            gpui::point(px(460.), px(15.)),
-        );
+        drag(cx, gpui::point(px(440.0), px(585.0)), gpui::point(px(460.0), px(15.0)));
         assert!(holds(&area, DockPlacement::Bottom, bottom_right, cx));
     }
 
@@ -2734,11 +2919,8 @@ mod tests {
             });
             let events = events.clone();
             cx.subscribe(&area, move |_, event: &crate::dock::DockToggleEvent, _| {
-                events
-                    .borrow_mut()
-                    .push((event.placement(), event.is_open()));
-            })
-            .detach();
+                events.borrow_mut().push((event.placement(), event.is_open()));
+            }).detach();
         });
         cx.update(|window, cx| {
             area.update(cx, |area, cx| {
@@ -2788,9 +2970,7 @@ mod tests {
         // Collapse the bottom dock: its strip stays clickable, but the close
         // buttons on it must not.
         cx.update(|window, cx| {
-            area.update(cx, |area, cx| {
-                area.toggle_dock(DockPlacement::Bottom, window, cx)
-            });
+            area.update(cx, |area, cx| { area.toggle_dock(DockPlacement::Bottom, window, cx) });
         });
         cx.run_until_parked();
         cx.update(|window, cx| crate::test_redraw(window, cx));
@@ -2799,10 +2979,7 @@ mod tests {
             "a collapsed group must not offer a close button"
         );
 
-        let tab = cx
-            .debug_bounds("dock-tab-0")
-            .expect("collapsed tab")
-            .center();
+        let tab = cx.debug_bounds("dock-tab-0").expect("collapsed tab").center();
         cx.simulate_mouse_down(tab, MouseButton::Middle, Modifiers::none());
         cx.simulate_mouse_up(tab, MouseButton::Middle, Modifiers::none());
         cx.run_until_parked();
@@ -2821,7 +2998,7 @@ mod tests {
         let (area, cx) = cx.add_window_view(|window, cx| {
             DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
         });
-        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+        cx.simulate_resize(gpui::size(px(800.0), px(600.0)));
 
         let (left, right) = cx.update(|window, cx| {
             let left = panel_handle(Probe::new(cx));
@@ -2848,13 +3025,13 @@ mod tests {
         // Each half is 400px wide; the title rows are the top 30px. Grab the
         // left title near its start and release on the right title, clear of
         // its toolbar.
-        let from = gpui::point(px(40.), px(15.));
-        let to = gpui::point(px(460.), px(15.));
+        let from = gpui::point(px(40.0), px(15.0));
+        let to = gpui::point(px(460.0), px(15.0));
         cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(
-            gpui::point(px(60.), px(15.)),
+            gpui::point(px(60.0), px(15.0)),
             MouseButton::Left,
-            Modifiers::none(),
+            Modifiers::none()
         );
         cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
@@ -2873,7 +3050,7 @@ mod tests {
         let (area, cx) = cx.add_window_view(|window, cx| {
             DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
         });
-        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+        cx.simulate_resize(gpui::size(px(800.0), px(600.0)));
 
         let (left, right) = cx.update(|window, cx| {
             let left = panel_handle(Probe::new(cx));
@@ -2881,12 +3058,7 @@ mod tests {
             let right = panel_handle(Probe::new(cx));
             let ids = (left.panel_id(cx), right.panel_id(cx));
             let layout = DockLayout::h_split()
-                .child(
-                    DockLayout::tabs()
-                        .panel_view(left, cx)
-                        .panel_view(left_2, cx),
-                    None,
-                )
+                .child(DockLayout::tabs().panel_view(left, cx).panel_view(left_2, cx), None)
                 .child(DockLayout::tabs().panel_view(right, cx), None);
             area.update(cx, |area, cx| area.set_center(layout, window, cx));
             ids
@@ -2905,8 +3077,8 @@ mod tests {
 
         // Grab the right group's one-panel title and release on the left
         // strip past its two tabs, clear of its toolbar.
-        let from = gpui::point(px(440.), px(15.));
-        let to = gpui::point(px(300.), px(15.));
+        let from = gpui::point(px(440.0), px(15.0));
+        let to = gpui::point(px(300.0), px(15.0));
         let last_tab = cx
             .debug_bounds(format!("{TAB_SELECTOR}-1").leak())
             .expect("the left strip draws its second tab");
@@ -2916,9 +3088,9 @@ mod tests {
         assert!(last_tab.right() < to.x && to.x < suffix.left());
         cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(
-            gpui::point(px(420.), px(15.)),
+            gpui::point(px(420.0), px(15.0)),
             MouseButton::Left,
-            Modifiers::none(),
+            Modifiers::none()
         );
         cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
@@ -2959,7 +3131,7 @@ mod tests {
         let (area, cx) = cx.add_window_view(|window, cx| {
             DockArea::new("rtl-reveal", None, window, cx).with_renderer(DockSkin::new(cx))
         });
-        cx.simulate_resize(gpui::size(px(300.), px(300.)));
+        cx.simulate_resize(gpui::size(px(300.0), px(300.0)));
 
         let last = cx.update(|window, cx| {
             let mut layout = DockLayout::tabs();
@@ -2988,7 +3160,7 @@ mod tests {
             .expect("the selected tab is drawn");
         let width = cx.update(|window, _| window.viewport_size().width);
         assert!(
-            tab.left() >= px(0.),
+            tab.left() >= px(0.0),
             "the selected tab starts off screen: {tab:?} in a {width:?} bar"
         );
         assert!(
